@@ -61,8 +61,9 @@ FEATURE_COLS = [
     "rolling_avg_points_scored",
     "rolling_avg_points_conceded",
     "opponent_recent_win_rate",
+    "head_to_head_win_rate",
 ]
-LEAGUE_AVERAGE_WIN_RATE = 0.5  # fallback for teams with no prior recorded games
+LEAGUE_AVERAGE_WIN_RATE = 0.5  # fallback for teams/match-ups with no prior recorded games
 
 
 def load_csv(path: Path, description: str) -> pd.DataFrame:
@@ -283,6 +284,23 @@ def attach_opponent_form(df: pd.DataFrame, team_history: pd.DataFrame) -> pd.Dat
     return merged
 
 
+def attach_head_to_head(df: pd.DataFrame) -> pd.DataFrame:
+    """Warriors' all-time win rate against this specific opponent, entering this match.
+
+    Head-to-head meetings are infrequent (often 1-2 per season), so a
+    5-game rolling window would frequently span a decade or more. An
+    expanding (all-time-to-date) mean is a more sensible summary of "how
+    has this match-up historically gone" than a short rolling window.
+    """
+    df = df.copy()
+    df["head_to_head_win_rate"] = (
+        df.groupby("opponent_id")["warriors_win"]
+        .transform(lambda s: s.shift(1).expanding().mean())
+    )
+    df["head_to_head_win_rate"] = df["head_to_head_win_rate"].fillna(LEAGUE_AVERAGE_WIN_RATE)
+    return df
+
+
 def fit_opponent_encoder(df: pd.DataFrame) -> dict[str, int]:
     """Build a stable opponent-name -> integer-code mapping from completed matches."""
     codes, uniques = pd.factorize(df["opponent_id"])
@@ -349,12 +367,21 @@ def build_missing_match_features(
         opponent_recent["team_win"].mean() if not opponent_recent.empty else LEAGUE_AVERAGE_WIN_RATE
     )
 
+    head_to_head = completed_df[
+        (completed_df["opponent_id"] == missing_row["opponent_id"])
+        & (completed_df["date"] < missing_row["date"])
+    ]
+    head_to_head_win_rate = (
+        head_to_head["warriors_win"].mean() if not head_to_head.empty else LEAGUE_AVERAGE_WIN_RATE
+    )
+
     features = {
         "is_home": missing_row["is_home"],
         "opponent_id_encoded": opponent_encoded,
         "rolling_avg_points_scored": recent["warriors_score"].mean(),
         "rolling_avg_points_conceded": recent["opponent_score"].mean(),
         "opponent_recent_win_rate": opponent_recent_win_rate,
+        "head_to_head_win_rate": head_to_head_win_rate,
     }
     return pd.DataFrame([features])[FEATURE_COLS]
 
@@ -468,6 +495,7 @@ def main() -> int:
         opponent_mapping = fit_opponent_encoder(completed)
         completed = engineer_completed_features(completed, opponent_mapping)
         completed = attach_opponent_form(completed, team_history)
+        completed = attach_head_to_head(completed)
 
         # 1. Evaluate via walk-forward cross-validation instead of one 80/20 split.
         fold_accuracies = walk_forward_evaluate(
