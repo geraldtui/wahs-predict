@@ -19,6 +19,7 @@ def canonicalize_and_filter(
         "date",
         "match_id",
         "round",
+        "competition_year",
         "home_team",
         "away_team",
         "home_team_score",

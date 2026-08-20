@@ -18,8 +18,10 @@ FEATURE_COLS = [
     "rolling_avg_points_conceded",
     "opponent_recent_win_rate",
     "head_to_head_win_rate",
+    "warriors_ladder_position_normalized",
 ]
 LEAGUE_AVERAGE_WIN_RATE = 0.5  # fallback for teams/match-ups with no prior recorded games
+NEUTRAL_LADDER_POSITION = 0.5  # fallback: mid-table, for when no standing is available
 
 
 def build_team_match_history(
@@ -106,6 +108,89 @@ def attach_opponent_form(df: pd.DataFrame, team_history: pd.DataFrame) -> pd.Dat
     return merged
 
 
+def build_ladder_history(ladder_data: pd.DataFrame, name_lookup: dict[str, str]) -> pd.DataFrame:
+    """Ladder standing per (competition_year, round, team), normalized to a
+    0 (top of table) - 1 (bottom) scale so competitions of different sizes
+    are comparable - the league has ranged from 8 to 20 teams across the
+    Warriors' 31-year history.
+    """
+    require_columns(
+        ladder_data, ["competition_year", "year", "round", "ladder_position", "team"], "ladder_round_data"
+    )
+
+    df = ladder_data.copy()
+    df["team_id"] = df["team"].map(name_lookup).fillna(df["team"])
+    teams_per_round = df.groupby(["competition_year", "round"])["team_id"].transform("nunique")
+    denominator = (teams_per_round - 1).replace(0, 1)  # avoid divide-by-zero for 1-team edge cases
+    df["ladder_position_normalized"] = (df["ladder_position"] - 1) / denominator
+
+    logger.info(
+        "Built ladder history: %d (competition_year, round, team) standings",
+        len(df),
+    )
+    return df[["competition_year", "year", "round", "team_id", "ladder_position_normalized"]]
+
+
+def attach_ladder_position(
+    df: pd.DataFrame, ladder_history: pd.DataFrame, warriors_id: str
+) -> pd.DataFrame:
+    """Attach the Warriors' own normalized ladder standing entering each match.
+
+    Always uses a standing recorded BEFORE the match, never the round
+    it's part of (that round's ladder row already reflects this match's
+    own result, which would leak the answer):
+      - regular-season round N (N > 1): standing after round N-1, same season
+      - finals rounds (round has no number, e.g. "Grand Final"): the last
+        regular-season standing recorded that season
+      - round 1 of a season: how the Warriors finished the previous season
+      - none of the above available: a neutral mid-table default
+    """
+    df = df.copy()
+    df["round_number"] = df["round"].str.extract(r"(\d+)")[0].astype(float)
+    df["prior_round"] = df["round_number"] - 1
+    df["match_year"] = pd.to_datetime(df["date"]).dt.year
+
+    warriors_ladder = ladder_history[ladder_history["team_id"] == warriors_id]
+
+    prior_round_lookup = warriors_ladder.rename(
+        columns={"round": "prior_round", "ladder_position_normalized": "pos_prior_round"}
+    )[["competition_year", "prior_round", "pos_prior_round"]]
+    df = df.merge(prior_round_lookup, on=["competition_year", "prior_round"], how="left")
+
+    season_end_lookup = (
+        warriors_ladder.sort_values("round")
+        .groupby("competition_year")
+        .tail(1)[["competition_year", "ladder_position_normalized"]]
+        .rename(columns={"ladder_position_normalized": "pos_season_end"})
+    )
+    df = df.merge(season_end_lookup, on="competition_year", how="left")
+
+    prev_season_end_lookup = (
+        warriors_ladder.sort_values("round")
+        .groupby("year")
+        .tail(1)[["year", "ladder_position_normalized"]]
+        .rename(columns={"ladder_position_normalized": "pos_prev_season"})
+    )
+    prev_season_end_lookup["match_year"] = prev_season_end_lookup["year"] + 1
+    df = df.merge(
+        prev_season_end_lookup[["match_year", "pos_prev_season"]], on="match_year", how="left"
+    )
+
+    is_round_one = df["round_number"] == 1
+    is_finals = df["round_number"].isna()
+
+    df["warriors_ladder_position_normalized"] = df["pos_prior_round"]
+    df.loc[is_finals, "warriors_ladder_position_normalized"] = df.loc[is_finals, "pos_season_end"]
+    df.loc[is_round_one, "warriors_ladder_position_normalized"] = df.loc[is_round_one, "pos_prev_season"]
+    df["warriors_ladder_position_normalized"] = df["warriors_ladder_position_normalized"].fillna(
+        NEUTRAL_LADDER_POSITION
+    )
+
+    return df.drop(
+        columns=["round_number", "prior_round", "match_year", "pos_prior_round", "pos_season_end", "pos_prev_season"]
+    )
+
+
 def attach_head_to_head(df: pd.DataFrame) -> pd.DataFrame:
     """Warriors' all-time win rate against this specific opponent, entering this match.
 
@@ -169,6 +254,8 @@ def build_missing_match_features(
     completed_df: pd.DataFrame,
     opponent_mapping: dict[str, int],
     team_history: pd.DataFrame,
+    ladder_history: pd.DataFrame,
+    warriors_id: str,
 ) -> pd.DataFrame:
     """Build the same feature vector for a single not-yet-scored fixture."""
     recent = completed_df[completed_df["date"] < missing_row["date"]].tail(ROLLING_WINDOW)
@@ -197,6 +284,12 @@ def build_missing_match_features(
         head_to_head["warriors_win"].mean() if not head_to_head.empty else LEAGUE_AVERAGE_WIN_RATE
     )
 
+    ladder_row = pd.DataFrame(
+        [{"competition_year": missing_row["competition_year"], "round": missing_row["round"], "date": missing_row["date"]}]
+    )
+    ladder_row = attach_ladder_position(ladder_row, ladder_history, warriors_id)
+    warriors_ladder_position_normalized = ladder_row["warriors_ladder_position_normalized"].iloc[0]
+
     features = {
         "is_home": missing_row["is_home"],
         "opponent_id_encoded": opponent_encoded,
@@ -204,5 +297,6 @@ def build_missing_match_features(
         "rolling_avg_points_conceded": recent["opponent_score"].mean(),
         "opponent_recent_win_rate": opponent_recent_win_rate,
         "head_to_head_win_rate": head_to_head_win_rate,
+        "warriors_ladder_position_normalized": warriors_ladder_position_normalized,
     }
     return pd.DataFrame([features])[FEATURE_COLS]

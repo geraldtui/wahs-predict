@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 REPO_DIR = Path(__file__).resolve().parent / "uselessnrlstats"
 MATCH_DATA_PATH = REPO_DIR / "cleaned_data" / "nrl" / "match_data.csv"
 TEAM_DATA_PATH = REPO_DIR / "cleaned_data" / "nrl" / "team_data.csv"
+LADDER_DATA_PATH = REPO_DIR / "cleaned_data" / "nrl" / "ladder_round_data.csv"
 
 
 def load_csv(path: Path, description: str) -> pd.DataFrame:

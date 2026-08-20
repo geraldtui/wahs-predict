@@ -36,11 +36,13 @@ import logging
 import statistics
 import sys
 
-from data_sources import MATCH_DATA_PATH, TEAM_DATA_PATH, load_csv
+from data_sources import LADDER_DATA_PATH, MATCH_DATA_PATH, TEAM_DATA_PATH, load_csv
 from features import (
     FEATURE_COLS,
     attach_head_to_head,
+    attach_ladder_position,
     attach_opponent_form,
+    build_ladder_history,
     build_missing_match_features,
     build_team_match_history,
     engineer_completed_features,
@@ -64,6 +66,7 @@ def main() -> int:
     try:
         match_data = load_csv(MATCH_DATA_PATH, "match_data.csv")
         team_data = load_csv(TEAM_DATA_PATH, "team_data.csv")
+        ladder_data = load_csv(LADDER_DATA_PATH, "ladder_round_data.csv")
 
         warriors_id = resolve_warriors_id(team_data)
         name_lookup = build_team_name_lookup(team_data)
@@ -72,11 +75,13 @@ def main() -> int:
         completed = label_completed_matches(filtered)
 
         team_history = build_team_match_history(match_data, name_lookup)
+        ladder_history = build_ladder_history(ladder_data, name_lookup)
 
         opponent_mapping = fit_opponent_encoder(completed)
         completed = engineer_completed_features(completed, opponent_mapping)
         completed = attach_opponent_form(completed, team_history)
         completed = attach_head_to_head(completed)
+        completed = attach_ladder_position(completed, ladder_history, warriors_id)
 
         # 1. Evaluate via walk-forward cross-validation instead of one 80/20 split.
         fold_accuracies = walk_forward_evaluate(
@@ -101,7 +106,7 @@ def main() -> int:
         # 2. Build the fixture's features once, then refit N_BOOTSTRAP_ITERATIONS
         # models on resampled training data and average their win probabilities.
         X_pred = build_missing_match_features(
-            next_match, completed, opponent_mapping, team_history
+            next_match, completed, opponent_mapping, team_history, ladder_history, warriors_id
         )
         probabilities = bootstrap_predict_probabilities(
             completed, X_pred, FEATURE_COLS, N_BOOTSTRAP_ITERATIONS, BOOTSTRAP_RANDOM_SEED
