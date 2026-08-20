@@ -39,6 +39,7 @@ import sys
 from data_sources import MATCH_DATA_PATH, TEAM_DATA_PATH, load_csv
 from features import (
     FEATURE_COLS,
+    attach_head_to_head,
     attach_opponent_form,
     build_missing_match_features,
     build_team_match_history,
@@ -75,6 +76,7 @@ def main() -> int:
         opponent_mapping = fit_opponent_encoder(completed)
         completed = engineer_completed_features(completed, opponent_mapping)
         completed = attach_opponent_form(completed, team_history)
+        completed = attach_head_to_head(completed)
 
         # 1. Evaluate via walk-forward cross-validation instead of one 80/20 split.
         fold_accuracies = walk_forward_evaluate(
