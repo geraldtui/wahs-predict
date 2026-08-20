@@ -42,6 +42,7 @@ from features import (
     attach_head_to_head,
     attach_ladder_position,
     attach_opponent_form,
+    attach_rest_days,
     build_ladder_history,
     build_missing_match_features,
     build_team_match_history,
@@ -82,6 +83,7 @@ def main() -> int:
         completed = attach_opponent_form(completed, team_history)
         completed = attach_head_to_head(completed)
         completed = attach_ladder_position(completed, ladder_history, warriors_id)
+        completed = attach_rest_days(completed)
 
         # 1. Evaluate via walk-forward cross-validation instead of one 80/20 split.
         fold_accuracies = walk_forward_evaluate(
