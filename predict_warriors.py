@@ -64,9 +64,11 @@ FEATURE_COLS = [
     "opponent_recent_win_rate",
     "head_to_head_win_rate",
     "warriors_ladder_position_normalized",
+    "days_since_last_game",
 ]
 LEAGUE_AVERAGE_WIN_RATE = 0.5  # fallback for teams/match-ups with no prior recorded games
 NEUTRAL_LADDER_POSITION = 0.5  # fallback: mid-table, for when no standing is available
+TYPICAL_REST_DAYS = 7.0  # fallback: a standard one-week turnaround between rounds
 
 
 def load_csv(path: Path, description: str) -> pd.DataFrame:
@@ -388,6 +390,17 @@ def attach_head_to_head(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def attach_rest_days(df: pd.DataFrame) -> pd.DataFrame:
+    """Days since the Warriors' previous match (any competition), entering
+    this one - a proxy for fatigue and, for an Auckland-based club flying
+    to every away fixture, recovery/travel time.
+    """
+    df = df.copy()
+    df["days_since_last_game"] = df["date"].diff().dt.days
+    df["days_since_last_game"] = df["days_since_last_game"].fillna(TYPICAL_REST_DAYS)
+    return df
+
+
 def fit_opponent_encoder(df: pd.DataFrame) -> dict[str, int]:
     """Build a stable opponent-name -> integer-code mapping from completed matches."""
     codes, uniques = pd.factorize(df["opponent_id"])
@@ -470,6 +483,12 @@ def build_missing_match_features(
     ladder_row = attach_ladder_position(ladder_row, ladder_history, warriors_id)
     warriors_ladder_position_normalized = ladder_row["warriors_ladder_position_normalized"].iloc[0]
 
+    prior_games = completed_df[completed_df["date"] < missing_row["date"]]
+    if prior_games.empty:
+        days_since_last_game = TYPICAL_REST_DAYS
+    else:
+        days_since_last_game = (missing_row["date"] - prior_games["date"].max()).days
+
     features = {
         "is_home": missing_row["is_home"],
         "opponent_id_encoded": opponent_encoded,
@@ -478,6 +497,7 @@ def build_missing_match_features(
         "opponent_recent_win_rate": opponent_recent_win_rate,
         "head_to_head_win_rate": head_to_head_win_rate,
         "warriors_ladder_position_normalized": warriors_ladder_position_normalized,
+        "days_since_last_game": days_since_last_game,
     }
     return pd.DataFrame([features])[FEATURE_COLS]
 
@@ -595,6 +615,7 @@ def main() -> int:
         completed = attach_opponent_form(completed, team_history)
         completed = attach_head_to_head(completed)
         completed = attach_ladder_position(completed, ladder_history, warriors_id)
+        completed = attach_rest_days(completed)
 
         # 1. Evaluate via walk-forward cross-validation instead of one 80/20 split.
         fold_accuracies = walk_forward_evaluate(
