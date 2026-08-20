@@ -37,7 +37,14 @@ import statistics
 import sys
 
 from data_sources import MATCH_DATA_PATH, TEAM_DATA_PATH, load_csv
-from features import FEATURE_COLS, build_missing_match_features, engineer_completed_features, fit_opponent_encoder
+from features import (
+    FEATURE_COLS,
+    attach_opponent_form,
+    build_missing_match_features,
+    build_team_match_history,
+    engineer_completed_features,
+    fit_opponent_encoder,
+)
 from matches import canonicalize_and_filter, get_missing_matches, label_completed_matches
 from modeling import (
     BOOTSTRAP_RANDOM_SEED,
@@ -63,8 +70,11 @@ def main() -> int:
         filtered = canonicalize_and_filter(match_data, name_lookup, warriors_id)
         completed = label_completed_matches(filtered)
 
+        team_history = build_team_match_history(match_data, name_lookup)
+
         opponent_mapping = fit_opponent_encoder(completed)
         completed = engineer_completed_features(completed, opponent_mapping)
+        completed = attach_opponent_form(completed, team_history)
 
         # 1. Evaluate via walk-forward cross-validation instead of one 80/20 split.
         fold_accuracies = walk_forward_evaluate(
@@ -88,7 +98,9 @@ def main() -> int:
 
         # 2. Build the fixture's features once, then refit N_BOOTSTRAP_ITERATIONS
         # models on resampled training data and average their win probabilities.
-        X_pred = build_missing_match_features(next_match, completed, opponent_mapping)
+        X_pred = build_missing_match_features(
+            next_match, completed, opponent_mapping, team_history
+        )
         probabilities = bootstrap_predict_probabilities(
             completed, X_pred, FEATURE_COLS, N_BOOTSTRAP_ITERATIONS, BOOTSTRAP_RANDOM_SEED
         )
